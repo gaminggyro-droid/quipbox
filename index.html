@@ -1,0 +1,2008 @@
+<!DOCTYPE html>
+<html lang="en"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QUIPBOX — Live Party Game</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" crossorigin="anonymous"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&amp;family=Inter:wght@600;800;900&amp;display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background: radial-gradient(circle at top, #351f75 0%, #160c36 60%, #0d0622 100%);
+      color: #ffffff;
+      min-height: 100vh;
+      margin: 0;
+      overflow-x: hidden;
+      transition: background 0.6s ease;
+    }
+    .font-display { font-family: 'Fredoka', sans-serif; }
+    .comic-box {
+      border: 4px solid #120926;
+      border-radius: 1.5rem;
+      box-shadow: 0 8px 0 #120926;
+    }
+    .comic-box-sm {
+      border: 3px solid #120926;
+      border-radius: 1rem;
+      box-shadow: 0 5px 0 #120926;
+    }
+    .comic-btn {
+      border: 3px solid #120926;
+      border-radius: 1rem;
+      box-shadow: 0 5px 0 #120926;
+      transition: transform 0.08s ease, box-shadow 0.08s ease;
+      cursor: pointer;
+    }
+    .comic-btn:active {
+      transform: translateY(4px);
+      box-shadow: 0 1px 0 #120926;
+    }
+    #draw-canvas {
+      touch-action: none;
+      cursor: crosshair;
+      background: #ffffff;
+    }
+    @keyframes floatUp {
+      0% { transform: translateY(0) scale(0.8); opacity: 1; }
+      100% { transform: translateY(-240px) scale(1.4); opacity: 0; }
+    }
+    .reaction-bubble {
+      position: fixed;
+      bottom: 24px;
+      font-size: 2.5rem;
+      pointer-events: none;
+      z-index: 60;
+      animation: floatUp 1.8s ease-out forwards;
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.fixed{position:fixed}.bottom-4{bottom:1rem}.left-1\/2{left:50%}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.my-2{margin-top:0.5rem;margin-bottom:0.5rem}.my-3{margin-top:0.75rem;margin-bottom:0.75rem}.mb-2{margin-bottom:0.5rem}.mb-5{margin-bottom:1.25rem}.mb-6{margin-bottom:1.5rem}.mt-1{margin-top:0.25rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mt-3{margin-top:0.75rem}.inline-block{display:inline-block}.flex{display:flex}.grid{display:grid}.hidden{display:none}.min-h-\[90px\]{min-height:90px}.max-w-6xl{max-width:72rem}.flex-1{flex:1 1 0%}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.justify-between{justify-content:space-between}.gap-2{gap:0.5rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.break-all{word-break:break-all}.rounded-full{border-radius:9999px}.rounded-2xl{border-radius:1rem}.border-4{border-width:4px}.border-\[\#120926\]{--tw-border-opacity:1;border-color:rgb(18 9 38 / var(--tw-border-opacity, 1))}.bg-\[\#ffd93d\]{--tw-bg-opacity:1;background-color:rgb(255 217 61 / var(--tw-bg-opacity, 1))}.bg-\[\#6bcb77\]{--tw-bg-opacity:1;background-color:rgb(107 203 119 / var(--tw-bg-opacity, 1))}.bg-white\/15{background-color:rgb(255 255 255 / 0.15)}.bg-\[\#21134d\]{--tw-bg-opacity:1;background-color:rgb(33 19 77 / var(--tw-bg-opacity, 1))}.bg-\[\#4d96ff\]{--tw-bg-opacity:1;background-color:rgb(77 150 255 / var(--tw-bg-opacity, 1))}.bg-\[\#ff6b6b\]{--tw-bg-opacity:1;background-color:rgb(255 107 107 / var(--tw-bg-opacity, 1))}.bg-\[\#ff9f43\]{--tw-bg-opacity:1;background-color:rgb(255 159 67 / var(--tw-bg-opacity, 1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.p-3{padding:0.75rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-4{padding-left:1rem;padding-right:1rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.text-left{text-align:left}.text-center{text-align:center}.text-2xl{font-size:1.5rem;line-height:2rem}.text-4xl{font-size:2.25rem;line-height:2.5rem}.text-xs{font-size:0.75rem;line-height:1rem}.text-6xl{font-size:3.75rem;line-height:1}.text-sm{font-size:0.875rem;line-height:1.25rem}.font-black{font-weight:900}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.uppercase{text-transform:uppercase}.tracking-widest{letter-spacing:0.1em}.text-\[\#120926\]{--tw-text-opacity:1;color:rgb(18 9 38 / var(--tw-text-opacity, 1))}.text-\[\#ffd93d\]{--tw-text-opacity:1;color:rgb(255 217 61 / var(--tw-text-opacity, 1))}.text-purple-200{--tw-text-opacity:1;color:rgb(233 213 255 / var(--tw-text-opacity, 1))}.text-\[\#6bcb77\]{--tw-text-opacity:1;color:rgb(107 203 119 / var(--tw-text-opacity, 1))}.text-purple-300{--tw-text-opacity:1;color:rgb(216 180 254 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.opacity-80{opacity:0.8}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.drop-shadow{--tw-drop-shadow:drop-shadow(0 1px 2px rgb(0 0 0 / 0.1)) drop-shadow(0 1px 1px rgb(0 0 0 / 0.06));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.hover\:bg-white\/25:hover{background-color:rgb(255 255 255 / 0.25)}@media (min-width: 640px){.sm\:inline{display:inline}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:p-6{padding:1.5rem}.sm\:text-5xl{font-size:3rem;line-height:1}}@media (min-width: 1024px){.lg\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.lg\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}}</style></head>
+<body class="p-3 sm:p-6" style="background: radial-gradient(circle at center top, rgb(53, 31, 117) 0%, rgb(22, 12, 54) 60%, rgb(13, 6, 34) 100%);">
+  <div id="app" class="max-w-6xl mx-auto">
+        <header class="flex flex-wrap items-center justify-between gap-2 mb-5">
+          <div class="flex items-center gap-3">
+            <button id="btn-home" class="comic-box-sm bg-[#ffd93d] text-[#120926] px-4 py-1.5 font-display text-2xl font-bold">QUIPBOX</button>
+            <span class="hidden sm:inline text-xs font-black tracking-widest uppercase text-purple-200">🤥 FIBBAGE 2</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="btn-download-html" class="comic-btn bg-[#6bcb77] text-[#120926] px-3 py-1.5 text-xs font-black">
+              ⬇️ Download index.html
+            </button>
+            <button id="btn-switch-role" class="comic-btn bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-black">
+              📱 Switch to Join
+            </button>
+            <button id="btn-toggle-voice" class="comic-btn bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-black">
+              🎙️ Voice ON
+            </button>
+          </div>
+        </header>
+      
+          <div class="text-center mb-6">
+            <h1 class="font-display text-4xl sm:text-5xl font-bold text-[#ffd93d] drop-shadow">PARTY PACK HUB</h1>
+            <p class="text-purple-200 font-bold mt-1">Pick a game to host on your TV — everyone plays on their phones!</p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            
+              <button data-game="quiplash" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#ffd93d">
+                <div class="text-4xl mb-2">😂</div>
+                <div class="font-display text-2xl font-bold">QUIPLASH</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Say anything funny. Head-to-head votes!</div>
+              </button>
+            
+              <button data-game="fibbage" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#ff9f43">
+                <div class="text-4xl mb-2">🤥</div>
+                <div class="font-display text-2xl font-bold">FIBBAGE 2</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Bluff the truth. Real answer mixed in!</div>
+              </button>
+            
+              <button data-game="bidiots" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#4d96ff">
+                <div class="text-4xl mb-2">🎨</div>
+                <div class="font-display text-2xl font-bold">BIDIOTS / DRAWFUL</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Draw on your phone. Vote on the TV!</div>
+              </button>
+            
+              <button data-game="earwax" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#ff6b6b">
+                <div class="text-4xl mb-2">🔊</div>
+                <div class="font-display text-2xl font-bold">EARWAX</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Pick 2 sound effects for comedy combos!</div>
+              </button>
+            
+              <button data-game="ydkj" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#a29bfe">
+                <div class="text-4xl mb-2">🧠</div>
+                <div class="font-display text-2xl font-bold">YDKJ TRIVIA</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">A/B/C/D comedy trivia with speed points!</div>
+              </button>
+            
+              <button data-game="tmp" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#eb4d4b">
+                <div class="text-4xl mb-2">🔪</div>
+                <div class="font-display text-2xl font-bold">TRIVIA MURDER PARTY</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Spooky A/B/C/D trivia showdown!</div>
+              </button>
+            
+              <button data-game="teeko" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#00d2d3">
+                <div class="text-4xl mb-2">👕</div>
+                <div class="font-display text-2xl font-bold">TEE K.O.</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Draw a t-shirt design &amp; vote the winner!</div>
+              </button>
+            
+              <button data-game="survive" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#1dd1a1">
+                <div class="text-4xl mb-2">📱</div>
+                <div class="font-display text-2xl font-bold">SURVIVE THE INTERNET</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Twist comments out of context!</div>
+              </button>
+            
+              <button data-game="fakinit" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#f368e0">
+                <div class="text-4xl mb-2">🕵️</div>
+                <div class="font-display text-2xl font-bold">FAKIN IT</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Spot the liar in the room!</div>
+              </button>
+            
+              <button data-game="split" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:#feca57">
+                <div class="text-4xl mb-2">⚖️</div>
+                <div class="font-display text-2xl font-bold">SPLIT THE ROOM</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">Write a scenario that divides everyone!</div>
+              </button>
+            
+          </div>
+        </div>
+  <div id="toast" class="fixed bottom-4 left-1/2 -translate-x-1/2 bg-[#ffd93d] text-[#120926] font-black px-5 py-2.5 rounded-full border-3 border-[#120926] shadow-lg z-50 hidden">Preview sandbox blocks live WebSockets — use + BOT to test here!</div>
+
+  <script>
+    // =========================================================================
+    // CONSTANTS & GAME DATA
+    // =========================================================================
+    const DEFAULT_JOIN_URL = 'https://gaminggyro-droid.github.io/quipbox/';
+    const PEER_PREFIX = 'quipbox-party-';
+
+    const GAMES = [
+      { id: 'quiplash', name: 'QUIPLASH', emoji: '😂', color: '#ffd93d', desc: 'Say anything funny. Head-to-head votes!' },
+      { id: 'fibbage', name: 'FIBBAGE 2', emoji: '🤥', color: '#ff9f43', desc: 'Bluff the truth. Real answer mixed in!' },
+      { id: 'bidiots', name: 'BIDIOTS / DRAWFUL', emoji: '🎨', color: '#4d96ff', desc: 'Draw on your phone. Vote on the TV!' },
+      { id: 'earwax', name: 'EARWAX', emoji: '🔊', color: '#ff6b6b', desc: 'Pick 2 sound effects for comedy combos!' },
+      { id: 'ydkj', name: "YDKJ TRIVIA", emoji: '🧠', color: '#a29bfe', desc: 'A/B/C/D comedy trivia with speed points!' },
+      { id: 'tmp', name: 'TRIVIA MURDER PARTY', emoji: '🔪', color: '#eb4d4b', desc: 'Spooky A/B/C/D trivia showdown!' },
+      { id: 'teeko', name: 'TEE K.O.', emoji: '👕', color: '#00d2d3', desc: 'Draw a t-shirt design & vote the winner!' },
+      { id: 'survive', name: 'SURVIVE THE INTERNET', emoji: '📱', color: '#1dd1a1', desc: 'Twist comments out of context!' },
+      { id: 'fakinit', name: 'FAKIN IT', emoji: '🕵️', color: '#f368e0', desc: 'Spot the liar in the room!' },
+      { id: 'split', name: 'SPLIT THE ROOM', emoji: '⚖️', color: '#feca57', desc: 'Write a scenario that divides everyone!' }
+    ];
+
+    const GAME_THEMES = {
+      quiplash: 'radial-gradient(circle at top, #351f75 0%, #160c36 60%, #0d0622 100%)',
+      fibbage: 'radial-gradient(circle at top, #1f5c63 0%, #103238 60%, #091d21 100%)',
+      bidiots: 'radial-gradient(circle at top, #284b8f 0%, #14254c 60%, #0b142b 100%)',
+      earwax: 'radial-gradient(circle at top, #75222d 0%, #3d0f17 60%, #1f060a 100%)',
+      ydkj: 'radial-gradient(circle at top, #4f1d75 0%, #240c38 60%, #12051f 100%)',
+      tmp: 'radial-gradient(circle at top, #520909 0%, #210303 60%, #0a0101 100%)',
+      teeko: 'radial-gradient(circle at top, #005b7a 0%, #002e40 60%, #00161f 100%)',
+      survive: 'radial-gradient(circle at top, #0b634b 0%, #042e23 60%, #011711 100%)',
+      fakinit: 'radial-gradient(circle at top, #751953 0%, #380927 60%, #1a0312 100%)',
+      split: 'radial-gradient(circle at top, #6b5b0c 0%, #302804 60%, #171301 100%)'
+    };
+
+    const PROMPTS = {
+      quiplash: [
+        "The worst thing to say right after stepping out of an elevator.",
+        "A rejected name for a new energy drink.",
+        "What your dog is actually thinking when you leave the house."
+      ],
+      bidiots: [
+        "Draw a very confused ninja.",
+        "Draw a superhero whose power is mild inconvenience.",
+        "Draw a cat running for president."
+      ],
+      teeko: [
+        "Draw the ultimate heavy-metal t-shirt logo.",
+        "Draw a mascot for a terrible amusement park.",
+        "Draw the weirdest tattoo someone could regret."
+      ],
+      survive: [
+        "Write the worst possible 1-star restaurant review.",
+        "A text message you never want to get from your boss.",
+        "A suspiciously specific item on a grocery list."
+      ],
+      fakinit: [
+        "Hold up fingers for how many times you've lied this week.",
+        "Point at the person most likely to survive a zombie apocalypse.",
+        "Make a face showing how you feel about Mondays."
+      ],
+      split: [
+        "You get $1 million, BUT ____.",
+        "You can instantly speak every language, BUT ____.",
+        "Free pizza for life, BUT ____."
+      ]
+    };
+
+    const FIBBAGE_FACTS = [
+      { prompt: "In 1997, a town in Alaska elected a ____ as mayor.", answer: "cat" },
+      { prompt: "The national animal of Scotland is the ____.", answer: "unicorn" },
+      { prompt: "Before rubber, people used ____ to erase pencil marks.", answer: "bread" }
+    ];
+
+    const EARWAX_PROMPTS = [
+      "What a haunted toaster sounds like at 3 AM.",
+      "The exact sound of stepping on a Lego in the dark.",
+      "Your boss trying to explain a new company policy."
+    ];
+
+    const EARWAX_SOUNDS = [
+      { id: 'airhorn', label: '📣 Airhorn' },
+      { id: 'boing', label: '🌀 Boing' },
+      { id: 'slide', label: '📉 Slide Whistle' },
+      { id: 'laser', label: '🔫 Laser' },
+      { id: 'buzzer', label: '❌ Buzzer' },
+      { id: 'rimshot', label: '🥁 Rimshot' },
+      { id: 'gasp', label: '😱 Gasp' },
+      { id: 'fanfare', label: '🎺 Fanfare' }
+    ];
+
+    const TRIVIA_BANK = {
+      ydkj: [
+        { q: "What planet has the most moons in our solar system?", choices: ["Earth", "Saturn", "Mars", "Venus"], answer: 1 },
+        { q: "Which fast food chain originally sold hot dogs before burgers?", choices: ["McDonald's", "Burger King", "Wendy's", "KFC"], answer: 0 },
+        { q: "How many hearts does an octopus have?", choices: ["1", "2", "3", "5"], answer: 2 }
+      ],
+      tmp: [
+        { q: "In which country did Halloween originate?", choices: ["USA", "Ireland", "Romania", "Mexico"], answer: 1 },
+        { q: "What is the fear of long words ironically called?", choices: ["Arachnophobia", "Hippopotomonstrosesquippedaliophobia", "Agoraphobia", "Claustrophobia"], answer: 1 },
+        { q: "Which animal can hold its breath underwater longer than a dolphin?", choices: ["Sloth", "Pigeon", "Chihuahua", "Cheetah"], answer: 0 }
+      ]
+    };
+
+    // =========================================================================
+    // STATE
+    // =========================================================================
+    const urlParams = new URLSearchParams(window.location.search);
+    const joinedRoomFromUrl = urlParams.get('room');
+
+    let peer = null;
+    let hostConnections = {};
+    let playerConn = null;
+    let timerInterval = null;
+    let audioCtx = null;
+
+    const state = {
+      role: joinedRoomFromUrl ? 'player' : 'host',
+      screen: joinedRoomFromUrl ? 'player_join' : 'menu',
+      roomCode: joinedRoomFromUrl ? joinedRoomFromUrl.toUpperCase() : generateRoomCode(),
+      hostStatus: 'connecting',
+      gameMode: 'quiplash',
+      joinUrl: localStorage.getItem('quipbox_join_url') || DEFAULT_JOIN_URL,
+      voiceEnabled: true,
+      round: 1,
+      maxRounds: 3,
+      timer: 0,
+      players: [],
+      playerId: 'p_' + Math.random().toString(36).slice(2, 8),
+      playerName: '',
+      currentPrompt: '',
+      currentTruth: null,
+      currentChoices: null,
+      currentAnswerIdx: null,
+      submissions: {},
+      votes: {},
+      voteOptions: [],
+      selectedSounds: [],
+      hasSubmitted: false,
+      drawColor: '#120926'
+    };
+
+    // =========================================================================
+    // HELPERS
+    // =========================================================================
+    function generateRoomCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+      let code = '';
+      for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
+      return code;
+    }
+
+    function isDrawingMode(mode) {
+      return mode === 'bidiots' || mode === 'teeko';
+    }
+
+    function isTriviaMode(mode) {
+      return mode === 'ydkj' || mode === 'tmp';
+    }
+
+    function applyGameTheme(mode) {
+      document.body.style.background = GAME_THEMES[mode] || GAME_THEMES.quiplash;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      setTimeout(() => el.classList.add('hidden'), 2600);
+    }
+
+    function spawnReaction(emoji) {
+      const el = document.createElement('div');
+      el.className = 'reaction-bubble';
+      el.textContent = emoji;
+      el.style.left = (15 + Math.random() * 70) + '%';
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 1850);
+    }
+
+    function speak(text) {
+      if (!state.voiceEnabled || !('speechSynthesis' in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = 1.05;
+        u.pitch = 1.05;
+        window.speechSynthesis.speak(u);
+      } catch (e) {}
+    }
+
+    function stopTimer() {
+      if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+    }
+
+    function startTimer(seconds, onComplete) {
+      stopTimer();
+      state.timer = seconds;
+      timerInterval = setInterval(() => {
+        state.timer--;
+        const td = document.getElementById('timer-display');
+        if (td) td.textContent = `${Math.max(0, state.timer)}s`;
+        if (state.timer <= 0) {
+          stopTimer();
+          if (onComplete) onComplete();
+        }
+      }, 1000);
+    }
+
+    function ensureAudio() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    }
+
+    function playSynthSound(id) {
+      try {
+        const ctx = ensureAudio();
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        if (id === 'airhorn') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(380, now);
+          osc.frequency.linearRampToValueAtTime(420, now + 0.12);
+          gain.gain.setValueAtTime(0.25, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.45);
+          osc.start(now); osc.stop(now + 0.45);
+        } else if (id === 'boing') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(160, now);
+          osc.frequency.exponentialRampToValueAtTime(520, now + 0.18);
+          osc.frequency.exponentialRampToValueAtTime(220, now + 0.35);
+          gain.gain.setValueAtTime(0.3, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+          osc.start(now); osc.stop(now + 0.4);
+        } else if (id === 'slide') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(900, now);
+          osc.frequency.exponentialRampToValueAtTime(180, now + 0.45);
+          gain.gain.setValueAtTime(0.28, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.48);
+          osc.start(now); osc.stop(now + 0.48);
+        } else if (id === 'laser') {
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(1200, now);
+          osc.frequency.exponentialRampToValueAtTime(140, now + 0.2);
+          gain.gain.setValueAtTime(0.2, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
+          osc.start(now); osc.stop(now + 0.22);
+        } else if (id === 'buzzer') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(110, now);
+          gain.gain.setValueAtTime(0.25, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.45);
+          osc.start(now); osc.stop(now + 0.45);
+        } else if (id === 'rimshot') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(280, now);
+          osc.frequency.setValueAtTime(420, now + 0.12);
+          gain.gain.setValueAtTime(0.25, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+          osc.start(now); osc.stop(now + 0.3);
+        } else if (id === 'gasp') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(300, now);
+          osc.frequency.linearRampToValueAtTime(750, now + 0.22);
+          gain.gain.setValueAtTime(0.2, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.28);
+          osc.start(now); osc.stop(now + 0.28);
+        } else {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(440, now);
+          osc.frequency.setValueAtTime(554, now + 0.1);
+          osc.frequency.setValueAtTime(659, now + 0.2);
+          gain.gain.setValueAtTime(0.25, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+          osc.start(now); osc.stop(now + 0.5);
+        }
+      } catch (e) {}
+    }
+
+    function playSoundCombo(combo) {
+      if (!Array.isArray(combo)) return;
+      combo.forEach((id, idx) => {
+        setTimeout(() => playSynthSound(id), idx * 550);
+      });
+    }
+
+    function getJoinLink() {
+      const base = (state.joinUrl || DEFAULT_JOIN_URL).split('?')[0];
+      return `${base}?room=${state.roomCode}`;
+    }
+
+    // =========================================================================
+    // PEERJS NETWORKING (HOST & PLAYER)
+    // =========================================================================
+    function initHostPeer() {
+      if (peer) {
+        try { peer.destroy(); } catch (e) {}
+      }
+      state.hostStatus = 'connecting';
+      try {
+        peer = new Peer(PEER_PREFIX + state.roomCode, {
+          host: '0.peerjs.com',
+          port: 443,
+          path: '/',
+          secure: true,
+          debug: 1
+        });
+
+        peer.on('open', () => {
+          state.hostStatus = 'live';
+          render();
+        });
+
+        peer.on('connection', (conn) => {
+          conn.on('data', (msg) => handleHostMessage(conn, msg));
+          conn.on('close', () => {
+            delete hostConnections[conn.peer];
+          });
+        });
+
+        peer.on('error', (err) => {
+          state.hostStatus = 'offline';
+          showToast('Room connection issue: ' + (err.type || 'offline'));
+          render();
+        });
+      } catch (e) {
+        // Canvas preview sandbox blocks WebSockets; works normally in QUIPBOX.exe & GitHub Pages
+        peer = null;
+        state.hostStatus = 'offline';
+        showToast('Preview sandbox blocks live WebSockets — use + BOT to test here!');
+        render();
+      }
+    }
+
+    function broadcast(msg) {
+      Object.values(hostConnections).forEach((conn) => {
+        if (conn && conn.open) conn.send(msg);
+      });
+    }
+
+    function handleHostMessage(conn, msg) {
+      if (!msg || !msg.type) return;
+
+      if (msg.type === 'join') {
+        hostConnections[conn.peer] = conn;
+        let existing = state.players.find((p) => p.id === msg.playerId);
+        if (!existing) {
+          const isVIP = state.players.length === 0;
+          existing = { id: msg.playerId, name: msg.name.slice(0, 14), score: 0, isVIP };
+          state.players.push(existing);
+          speak(`${existing.name} joined!`);
+        }
+        conn.send({ type: 'joined', player: existing, roomCode: state.roomCode, gameMode: state.gameMode });
+        render();
+      } else if (msg.type === 'start_game') {
+        if (state.screen === 'lobby' && state.players.length > 0) {
+          state.round = 1;
+          startRound();
+        } else if (state.screen === 'reveal') {
+          advanceFromReveal();
+        }
+      } else if (msg.type === 'submit' && state.screen === 'prompt') {
+        state.submissions[msg.playerId] = {
+          text: msg.text || '',
+          image: msg.image || null,
+          sounds: msg.sounds || []
+        };
+        render();
+        if (state.players.length > 0 && Object.keys(state.submissions).length >= state.players.length) {
+          goToVoting();
+        }
+      } else if (msg.type === 'vote' && state.screen === 'voting') {
+        state.votes[msg.playerId] = msg.targetId;
+        render();
+        if (state.players.length > 0 && Object.keys(state.votes).length >= state.players.length) {
+          goToReveal();
+        }
+      } else if (msg.type === 'reaction') {
+        spawnReaction(msg.emoji || '👏');
+      } else if (msg.type === 'next' && state.screen === 'reveal') {
+        advanceFromReveal();
+      }
+    }
+
+    function connectPlayerToHost(code, name) {
+      if (peer) {
+        try { peer.destroy(); } catch (e) {}
+      }
+      state.roomCode = code.trim().toUpperCase();
+      state.playerName = name.trim() || 'PLAYER';
+      try {
+        peer = new Peer({
+          host: '0.peerjs.com',
+          port: 443,
+          path: '/',
+          secure: true,
+          debug: 1
+        });
+
+        peer.on('open', () => {
+          playerConn = peer.connect(PEER_PREFIX + state.roomCode);
+          playerConn.on('open', () => {
+            playerConn.send({ type: 'join', playerId: state.playerId, name: state.playerName });
+          });
+          playerConn.on('data', handlePlayerMessage);
+          playerConn.on('error', () => showToast('Could not connect to room ' + state.roomCode));
+        });
+
+        peer.on('error', () => {
+          showToast('Room not found. Check the 4-letter code!');
+        });
+      } catch (e) {
+        peer = null;
+        showToast('Live phone connections work on GitHub Pages / QUIPBOX.exe!');
+      }
+    }
+
+    function handlePlayerMessage(msg) {
+      if (!msg || !msg.type) return;
+
+      if (msg.type === 'joined') {
+        state.players = [msg.player];
+        state.gameMode = msg.gameMode;
+        state.screen = 'player_wait';
+        render();
+      } else if (msg.type === 'prompt') {
+        state.gameMode = msg.gameMode;
+        state.currentPrompt = msg.prompt;
+        state.currentChoices = msg.choices || null;
+        state.hasSubmitted = false;
+        state.selectedSounds = [];
+        state.screen = 'player_prompt';
+        render();
+        if (isDrawingMode(msg.gameMode)) setTimeout(initDrawingCanvas, 60);
+      } else if (msg.type === 'voting') {
+        state.voteOptions = msg.options || [];
+        state.screen = 'player_vote';
+        render();
+      } else if (msg.type === 'wait') {
+        state.screen = 'player_wait';
+        render();
+      }
+    }
+
+    // =========================================================================
+    // HOST GAME FLOW
+    // =========================================================================
+    function startRound() {
+      stopTimer();
+      state.submissions = {};
+      state.votes = {};
+      state.currentTruth = null;
+      state.currentChoices = null;
+      state.currentAnswerIdx = null;
+      applyGameTheme(state.gameMode);
+
+      const roundLabel = state.round === 3 ? 'FINAL ROUND — TRIPLE POINTS!' : state.round === 2 ? 'ROUND 2 — DOUBLE POINTS!' : 'ROUND 1!';
+
+      if (isTriviaMode(state.gameMode)) {
+        const bank = TRIVIA_BANK[state.gameMode] || TRIVIA_BANK.ydkj;
+        const item = bank[(state.round - 1) % bank.length];
+        state.currentPrompt = item.q;
+        state.currentChoices = item.choices;
+        state.currentAnswerIdx = item.answer;
+        state.screen = 'prompt';
+        speak(`${roundLabel} ${item.q}`);
+        broadcast({ type: 'prompt', gameMode: state.gameMode, prompt: item.q, choices: item.choices });
+        startTimer(25, goToReveal);
+        render();
+        return;
+      }
+
+      if (state.gameMode === 'fibbage') {
+        const fact = FIBBAGE_FACTS[(state.round - 1) % FIBBAGE_FACTS.length];
+        state.currentPrompt = fact.prompt;
+        state.currentTruth = fact.answer;
+      } else if (state.gameMode === 'earwax') {
+        state.currentPrompt = EARWAX_PROMPTS[(state.round - 1) % EARWAX_PROMPTS.length];
+      } else {
+        const bank = PROMPTS[state.gameMode] || PROMPTS.quiplash;
+        state.currentPrompt = bank[(state.round - 1) % bank.length];
+      }
+
+      state.screen = 'prompt';
+      speak(`${roundLabel} ${state.currentPrompt.replace(/____/g, 'blank')}`);
+      broadcast({ type: 'prompt', gameMode: state.gameMode, prompt: state.currentPrompt });
+      startTimer(60, goToVoting);
+      render();
+    }
+
+    function goToVoting() {
+      stopTimer();
+      if (isTriviaMode(state.gameMode)) {
+        goToReveal();
+        return;
+      }
+      if (state.gameMode === 'fibbage' && state.currentTruth) {
+        state.submissions['__TRUTH__'] = { text: state.currentTruth, isTruth: true };
+      }
+      const options = Object.entries(state.submissions).map(([id, sub]) => ({
+        id,
+        text: sub.text,
+        image: sub.image || null,
+        sounds: sub.sounds || [],
+        isTruth: !!sub.isTruth
+      }));
+      if (options.length === 0) {
+        options.push({ id: 'bot1', text: 'No answers submitted!' });
+      }
+      state.screen = 'voting';
+      speak('Time to vote on your phones!');
+      broadcast({ type: 'voting', options });
+      if (state.gameMode === 'earwax') {
+        options.forEach((opt, i) => {
+          if (opt.sounds && opt.sounds.length) {
+            setTimeout(() => playSoundCombo(opt.sounds), 1200 + i * 1600);
+          }
+        });
+      }
+      startTimer(35, goToReveal);
+      render();
+    }
+
+    function goToReveal() {
+      stopTimer();
+      if (isTriviaMode(state.gameMode)) {
+        state.players.forEach((p) => {
+          const sub = state.submissions[p.id];
+          if (sub && String(sub.text) === String(state.currentAnswerIdx)) {
+            p.score += 1000 * state.round;
+          }
+        });
+        state.screen = 'reveal';
+        const correctText = state.currentChoices ? state.currentChoices[state.currentAnswerIdx] : '';
+        speak(`The correct answer is ${correctText}!`);
+        broadcast({ type: 'wait' });
+        startTimer(6, advanceFromReveal);
+        render();
+        return;
+      }
+      const tally = {};
+      Object.values(state.votes).forEach((targetId) => {
+        tally[targetId] = (tally[targetId] || 0) + 1;
+      });
+      state.players.forEach((p) => {
+        const votesForMe = tally[p.id] || 0;
+        p.score += votesForMe * 500 * state.round;
+        if (state.gameMode === 'fibbage' && state.votes[p.id] === '__TRUTH__') {
+          p.score += 1000;
+        }
+      });
+      state.screen = 'reveal';
+      speak('Here are the results!');
+      broadcast({ type: 'wait' });
+      startTimer(6, advanceFromReveal);
+      render();
+    }
+
+    function advanceFromReveal() {
+      stopTimer();
+      state.screen = 'scoreboard';
+      render();
+      if (state.round < state.maxRounds) {
+        startTimer(7, () => {
+          state.round++;
+          startRound();
+        });
+      } else {
+        const winner = [...state.players].sort((a, b) => b.score - a.score)[0];
+        if (winner) speak(`Game over! Congratulations ${winner.name}!`);
+      }
+    }
+
+    // =========================================================================
+    // DRAWING CANVAS
+    // =========================================================================
+    function initDrawingCanvas() {
+      const canvas = document.getElementById('draw-canvas');
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = state.drawColor;
+
+      let drawing = false;
+      function getPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return {
+          x: (clientX - rect.left) * (canvas.width / rect.width),
+          y: (clientY - rect.top) * (canvas.height / rect.height)
+        };
+      }
+      function start(e) {
+        e.preventDefault();
+        drawing = true;
+        const p = getPos(e);
+        ctx.strokeStyle = state.drawColor;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+      }
+      function move(e) {
+        if (!drawing) return;
+        e.preventDefault();
+        const p = getPos(e);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      }
+      function end() { drawing = false; }
+
+      canvas.onmousedown = start;
+      canvas.onmousemove = move;
+      window.onmouseup = end;
+      canvas.ontouchstart = start;
+      canvas.ontouchmove = move;
+      canvas.ontouchend = end;
+    }
+
+    // =========================================================================
+    // RENDER
+    // =========================================================================
+    function render() {
+      const app = document.getElementById('app');
+      if (!app) return;
+
+      const game = GAMES.find((g) => g.id === state.gameMode) || GAMES[0];
+      let html = `
+        <header class="flex flex-wrap items-center justify-between gap-2 mb-5">
+          <div class="flex items-center gap-3">
+            <button id="btn-home" class="comic-box-sm bg-[#ffd93d] text-[#120926] px-4 py-1.5 font-display text-2xl font-bold">QUIPBOX</button>
+            <span class="hidden sm:inline text-xs font-black tracking-widest uppercase text-purple-200">${game.emoji} ${game.name}</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="btn-download-html" class="comic-btn bg-[#6bcb77] text-[#120926] px-3 py-1.5 text-xs font-black">
+              ⬇️ Download index.html
+            </button>
+            <button id="btn-switch-role" class="comic-btn bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-black">
+              ${state.role === 'host' ? '📱 Switch to Join' : '📺 Switch to Host'}
+            </button>
+            <button id="btn-toggle-voice" class="comic-btn bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-black">
+              ${state.voiceEnabled ? '🎙️ Voice ON' : '🔇 Voice OFF'}
+            </button>
+          </div>
+        </header>
+      `;
+
+      // HOST MENU
+      if (state.screen === 'menu') {
+        html += `
+          <div class="text-center mb-6">
+            <h1 class="font-display text-4xl sm:text-5xl font-bold text-[#ffd93d] drop-shadow">PARTY PACK HUB</h1>
+            <p class="text-purple-200 font-bold mt-1">Pick a game to host on your TV — everyone plays on their phones!</p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            ${GAMES.map((g) => `
+              <button data-game="${g.id}" class="btn-pick-game comic-btn text-left p-5 text-[#120926]" style="background:${g.color}">
+                <div class="text-4xl mb-2">${g.emoji}</div>
+                <div class="font-display text-2xl font-bold">${g.name}</div>
+                <div class="text-xs font-extrabold opacity-80 mt-1">${g.desc}</div>
+              </button>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      // HOST LOBBY
+      else if (state.screen === 'lobby') {
+        const statusBadge = state.hostStatus === 'live'
+          ? `<span class="inline-block bg-[#6bcb77] text-[#120926] px-3 py-1 rounded-full text-xs font-black">🟢 LIVE — Ready for Phones</span>`
+          : state.hostStatus === 'connecting'
+          ? `<span class="inline-block bg-[#ffd93d] text-[#120926] px-3 py-1 rounded-full text-xs font-black">🟡 Connecting...</span>`
+          : `<span class="inline-block bg-[#ff6b6b] text-white px-3 py-1 rounded-full text-xs font-black">🔴 Offline</span>`;
+
+        html += `
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            <div class="comic-box bg-[#21134d] p-6 text-center">
+              <div class="mb-3">${statusBadge}</div>
+              <div class="text-sm font-black uppercase tracking-widest text-purple-300">Room Code</div>
+              <div class="font-display text-6xl font-bold text-[#ffd93d] tracking-widest my-2">${state.roomCode}</div>
+              <div id="qrcode" class="bg-white p-3 rounded-2xl inline-block my-3 border-4 border-[#120926]"></div>
+              <p class="text-xs text-purple-200 font-bold break-all">${getJoinLink()}</p>
+              <button id="btn-edit-link" class="comic-btn bg-white/15 hover:bg-white/25 px-4 py-1.5 text-xs font-black mt-3">🔗 Edit Join Link</button>
+            </div>
+            <div class="comic-box bg-[#21134d] p-6">
+              <h2 class="font-display text-2xl font-bold text-[#6bcb77] mb-4">PLAYERS (${state.players.length})</h2>
+              <div class="flex flex-wrap gap-2 min-h-[90px] mb-6">
+                ${state.players.length === 0
+                  ? `<p class="text-purple-300 font-bold">Scan the QR code on your phone to join!</p>`
+                  : state.players.map((p) => `<span class="comic-box-sm bg-white text-[#120926] px-4 py-2 font-black">${p.isVIP ? '👑 ' : ''}${p.name}</span>`).join('')
+                }
+              </div>
+              <div class="flex flex-wrap gap-3">
+                <button id="btn-start-game" class="comic-btn bg-[#6bcb77] text-[#120926] px-6 py-3 font-display text-2xl font-bold flex-1">START GAME ▶</button>
+                <button id="btn-add-bot" class="comic-btn bg-[#4d96ff] text-white px-4 py-3 font-black text-sm">+ BOT</button>
+                <button id="btn-new-room" class="comic-btn bg-[#ff9f43] text-[#120926] px-4 py-3 font-black text-sm">NEW CODE</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // HOST PROMPT
+      else if (state.screen === 'prompt') {
+        const subCount = Object.keys(state.submissions).length;
+        const roundBadge = state.round === 3 ? 'FINAL ROUND • 3X' : state.round === 2 ? 'ROUND 2 • 2X' : `ROUND ${state.round}`;
+        html += `
+          <div class="comic-box bg-[#21134d] p-8 text-center">
+            <div class="flex justify-between items-center mb-4">
+              <span class="comic-box-sm bg-[#ffd93d] text-[#120926] px-3 py-1 font-black text-xs">${roundBadge}</span>
+              <span id="timer-display" class="comic-box-sm bg-[#ff6b6b] text-white px-4 py-1 font-display text-2xl font-bold">${state.timer}s</span>
+            </div>
+            <h2 class="font-display text-3xl sm:text-4xl font-bold text-white my-8">${state.currentPrompt}</h2>
+            ${isTriviaMode(state.gameMode) && state.currentChoices ? `
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl mx-auto mb-6">
+                ${state.currentChoices.map((c, idx) => `
+                  <div class="comic-box-sm bg-white/15 text-white p-4 font-bold text-left">
+                    ${['A', 'B', 'C', 'D'][idx]}. ${c}
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+            <p class="text-[#6bcb77] font-black text-lg mb-5">Answers In: ${subCount} / ${state.players.length}</p>
+            <button id="btn-force-vote" class="comic-btn bg-white/20 hover:bg-white/30 px-5 py-2 text-xs font-black">SKIP TO ${isTriviaMode(state.gameMode) ? 'REVEAL' : 'VOTING'} →</button>
+          </div>
+        `;
+      }
+
+      // HOST VOTING
+      else if (state.screen === 'voting') {
+        const entries = Object.entries(state.submissions);
+        html += `
+          <div class="comic-box bg-[#21134d] p-6 text-center">
+            <div class="flex justify-between items-center mb-4">
+              <span class="comic-box-sm bg-[#6bcb77] text-[#120926] px-3 py-1 font-black text-xs">VOTE ON YOUR PHONES!</span>
+              <span id="timer-display" class="comic-box-sm bg-[#ff6b6b] text-white px-4 py-1 font-display text-2xl font-bold">${state.timer}s</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+              ${entries.map(([id, sub]) => `
+                <div class="comic-box-sm bg-white text-[#120926] p-4 flex flex-col items-center justify-center">
+                  ${sub.image ? `<img src="${sub.image}" class="w-48 h-36 object-contain border-2 border-[#120926] rounded-lg mb-2" />` : ''}
+                  ${sub.sounds && sub.sounds.length ? `<button data-combo="${sub.sounds.join(',')}" class="btn-play-combo comic-btn bg-[#ffd93d] px-4 py-2 font-black text-sm mb-2">🔊 Play Combo</button>` : ''}
+                  ${sub.text ? `<div class="font-display text-xl font-bold">${sub.text}</div>` : ''}
+                </div>
+              `).join('')}
+            </div>
+            <button id="btn-force-reveal" class="comic-btn bg-white/20 hover:bg-white/30 px-5 py-2 text-xs font-black">REVEAL NOW →</button>
+          </div>
+        `;
+      }
+
+      // HOST REVEAL
+      else if (state.screen === 'reveal') {
+        if (isTriviaMode(state.gameMode) && state.currentChoices) {
+          html += `
+            <div class="comic-box bg-[#21134d] p-8 text-center">
+              <div class="flex justify-between items-center mb-4">
+                <span class="comic-box-sm bg-[#ffd93d] text-[#120926] px-3 py-1 font-black text-xs">CORRECT ANSWER</span>
+                <span id="timer-display" class="comic-box-sm bg-[#4d96ff] text-white px-4 py-1 font-display text-2xl font-bold">6s</span>
+              </div>
+              <h2 class="font-display text-2xl sm:text-3xl font-bold text-white mb-6">${state.currentPrompt}</h2>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+                ${state.currentChoices.map((c, idx) => `
+                  <div class="comic-box-sm ${idx === state.currentAnswerIdx ? 'bg-[#6bcb77] text-[#120926]' : 'bg-white/20 text-white'} p-4 font-display text-xl font-bold">
+                    ${idx === state.currentAnswerIdx ? '✅ ' : ''}${['A', 'B', 'C', 'D'][idx]}. ${c}
+                  </div>
+                `).join('')}
+              </div>
+              <button id="btn-next-round" class="comic-btn bg-[#ffd93d] text-[#120926] px-6 py-2 font-black">NEXT →</button>
+            </div>
+          `;
+        } else {
+          const tally = {};
+          Object.values(state.votes).forEach((t) => { tally[t] = (tally[t] || 0) + 1; });
+          html += `
+            <div class="comic-box bg-[#21134d] p-8 text-center">
+              <div class="flex justify-between items-center mb-4">
+                <span class="comic-box-sm bg-[#ffd93d] text-[#120926] px-3 py-1 font-black text-xs">RESULTS!</span>
+                <span id="timer-display" class="comic-box-sm bg-[#4d96ff] text-white px-4 py-1 font-display text-2xl font-bold">6s</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-6">
+                ${Object.entries(state.submissions).map(([id, sub]) => `
+                  <div class="comic-box-sm ${sub.isTruth ? 'bg-[#6bcb77]' : 'bg-white'} text-[#120926] p-4">
+                    ${sub.isTruth ? `<div class="text-xs font-black uppercase bg-[#120926] text-[#6bcb77] inline-block px-2 py-0.5 rounded mb-1">✅ THE REAL TRUTH</div>` : ''}
+                    <div class="font-display text-xl font-bold">${sub.text || (sub.image ? 'Drawing' : 'Sound Combo')}</div>
+                    <div class="text-sm font-black mt-2 text-purple-800">${tally[id] || 0} vote(s)</div>
+                  </div>
+                `).join('')}
+              </div>
+              <button id="btn-next-round" class="comic-btn bg-[#ffd93d] text-[#120926] px-6 py-2 font-black">NEXT →</button>
+            </div>
+          `;
+        }
+      }
+
+      // HOST SCOREBOARD
+      else if (state.screen === 'scoreboard') {
+        const sorted = [...state.players].sort((a, b) => b.score - a.score);
+        html += `
+          <div class="comic-box bg-[#21134d] p-8 max-w-2xl mx-auto text-center">
+            <h2 class="font-display text-4xl font-bold text-[#ffd93d] mb-6">${state.round >= state.maxRounds ? '🏆 FINAL SCORES' : 'SCOREBOARD'}</h2>
+            <div class="space-y-3 mb-6">
+              ${sorted.map((p, i) => `
+                <div class="comic-box-sm ${i === 0 ? 'bg-[#ffd93d]' : 'bg-white'} text-[#120926] px-5 py-3 flex justify-between items-center font-black text-xl">
+                  <span>#${i + 1} ${p.name}</span>
+                  <span>${p.score} pts</span>
+                </div>
+              `).join('')}
+            </div>
+            ${state.round < state.maxRounds
+              ? `<p class="text-[#6bcb77] font-black">Next round starting in <span id="timer-display">7s</span>...</p>`
+              : `<button id="btn-play-again" class="comic-btn bg-[#6bcb77] text-[#120926] px-8 py-3 font-display text-2xl font-bold">PLAY AGAIN</button>`
+            }
+          </div>
+        `;
+      }
+
+      // PLAYER JOIN
+      else if (state.screen === 'player_join') {
+        html += `
+          <div class="comic-box bg-[#21134d] p-6 max-w-md mx-auto">
+            <h2 class="font-display text-3xl font-bold text-[#ffd93d] text-center mb-4">JOIN GAME</h2>
+            <label class="block text-xs font-black uppercase mb-1">Room Code</label>
+            <input id="join-code" value="${state.roomCode}" maxlength="4" class="w-full rounded-xl px-4 py-3 text-[#120926] font-black text-2xl uppercase tracking-widest mb-4" />
+            <label class="block text-xs font-black uppercase mb-1">Your Name</label>
+            <input id="join-name" placeholder="Enter your name" maxlength="14" class="w-full rounded-xl px-4 py-3 text-[#120926] font-black text-xl mb-5" />
+            <button id="btn-join-now" class="comic-btn w-full bg-[#6bcb77] text-[#120926] py-3 font-display text-2xl font-bold">PLAY!</button>
+          </div>
+        `;
+      }
+
+      // PLAYER WAIT
+      else if (state.screen === 'player_wait') {
+        const me = state.players[0] || {};
+        html += `
+          <div class="comic-box bg-[#21134d] p-8 max-w-md mx-auto text-center">
+            <div class="text-5xl mb-3">👀</div>
+            <h2 class="font-display text-3xl font-bold text-[#ffd93d]">LOOK AT THE TV!</h2>
+            <p class="text-purple-200 font-bold mt-2">You're in room <span class="text-[#6bcb77]">${state.roomCode}</span></p>
+            <div class="flex justify-center gap-2 mt-5">
+              ${['👏', '😂', '🔥', '👎'].map((emoji) => `
+                <button data-emoji="${emoji}" class="btn-reaction comic-btn bg-white/15 hover:bg-white/25 text-2xl px-3 py-2">${emoji}</button>
+              `).join('')}
+            </div>
+            ${me.isVIP ? `
+              <button id="btn-vip-start" class="comic-btn bg-[#6bcb77] text-[#120926] w-full py-3 font-black mt-6">👑 VIP: START / NEXT →</button>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      // PLAYER PROMPT
+      else if (state.screen === 'player_prompt') {
+        const drawing = isDrawingMode(state.gameMode);
+        const earwax = state.gameMode === 'earwax';
+        const trivia = isTriviaMode(state.gameMode) && state.currentChoices;
+        html += `
+          <div class="comic-box bg-[#21134d] p-5 max-w-md mx-auto text-center">
+            <h3 class="font-display text-xl font-bold text-[#ffd93d] mb-3">${state.currentPrompt}</h3>
+            ${trivia ? `
+              <div class="space-y-2 mb-2">
+                ${state.currentChoices.map((c, idx) => `
+                  <button data-choice="${idx}" class="btn-trivia-choice comic-btn w-full bg-white text-[#120926] py-3 px-4 font-black text-left">
+                    ${['A', 'B', 'C', 'D'][idx]}. ${c}
+                  </button>
+                `).join('')}
+              </div>
+            ` : drawing ? `
+              <canvas id="draw-canvas" width="320" height="240" class="w-full rounded-xl border-4 border-[#120926] mb-3"></canvas>
+              <div class="flex justify-center gap-2 mb-3">
+                ${['#120926', '#eb4d4b', '#4d96ff', '#6bcb77', '#ffd93d', '#ffffff'].map((c) => `
+                  <button data-color="${c}" class="btn-color w-8 h-8 rounded-full border-2 border-white" style="background:${c}"></button>
+                `).join('')}
+                <button id="btn-clear-canvas" class="comic-btn bg-white/20 px-3 text-xs font-black">Clear</button>
+              </div>
+              <input id="player-answer-text" placeholder="Optional caption..." class="w-full rounded-xl px-3 py-2 text-[#120926] font-bold mb-3" />
+            ` : earwax ? `
+              <p class="text-xs font-black uppercase text-purple-200 mb-2">Pick 2 sounds (${state.selectedSounds.length}/2):</p>
+              <div class="grid grid-cols-2 gap-2 mb-3">
+                ${EARWAX_SOUNDS.map((s) => `
+                  <button data-sound="${s.id}" class="btn-sound comic-btn ${state.selectedSounds.includes(s.id) ? 'bg-[#ffd93d]' : 'bg-white'} text-[#120926] py-2 px-2 text-xs font-black">${s.label}</button>
+                `).join('')}
+              </div>
+            ` : `
+              <textarea id="player-answer-text" rows="3" placeholder="Type your funniest answer..." class="w-full rounded-xl px-4 py-3 text-[#120926] font-bold mb-3"></textarea>
+            `}
+            ${!trivia ? `<button id="btn-submit-answer" class="comic-btn w-full bg-[#6bcb77] text-[#120926] py-3 font-display text-2xl font-bold">SUBMIT</button>` : ''}
+          </div>
+        `;
+      }
+
+      // PLAYER VOTE
+      else if (state.screen === 'player_vote') {
+        html += `
+          <div class="comic-box bg-[#21134d] p-5 max-w-md mx-auto text-center">
+            <h3 class="font-display text-2xl font-bold text-[#ffd93d] mb-4">TAP YOUR FAVORITE!</h3>
+            <div class="space-y-3">
+              ${state.voteOptions.map((opt) => `
+                <button data-vote="${opt.id}" class="btn-cast-vote comic-btn w-full bg-white text-[#120926] p-3 font-black">
+                  ${opt.text || (opt.image ? '🎨 Drawing' : '🔊 Sound Combo')}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      app.innerHTML = html;
+      attachEvents();
+
+      if (state.screen === 'lobby') {
+        const qrEl = document.getElementById('qrcode');
+        if (qrEl && window.QRCode) {
+          qrEl.innerHTML = '';
+          new QRCode(qrEl, { text: getJoinLink(), width: 168, height: 168 });
+        }
+      }
+    }
+
+    function attachEvents() {
+      document.getElementById('btn-download-html')?.addEventListener('click', () => {
+        const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+        const blob = new Blob([htmlContent], { type: 'text/html' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'index.html';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('Downloaded index.html!');
+      });
+      document.getElementById('btn-home')?.addEventListener('click', () => {
+        stopTimer();
+        state.role = 'host';
+        state.screen = 'menu';
+        applyGameTheme('quiplash');
+        render();
+      });
+      document.getElementById('btn-switch-role')?.addEventListener('click', () => {
+        stopTimer();
+        if (state.role === 'host') {
+          state.role = 'player';
+          state.screen = 'player_join';
+        } else {
+          state.role = 'host';
+          state.screen = 'menu';
+        }
+        render();
+      });
+      document.getElementById('btn-toggle-voice')?.addEventListener('click', () => {
+        state.voiceEnabled = !state.voiceEnabled;
+        render();
+      });
+      document.querySelectorAll('.btn-pick-game').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.gameMode = btn.dataset.game;
+          state.players = [];
+          state.screen = 'lobby';
+          applyGameTheme(state.gameMode);
+          initHostPeer();
+          render();
+        });
+      });
+      document.getElementById('btn-edit-link')?.addEventListener('click', () => {
+        const next = prompt('Enter your permanent join URL:', state.joinUrl);
+        if (next && next.trim()) {
+          state.joinUrl = next.trim();
+          localStorage.setItem('quipbox_join_url', state.joinUrl);
+          render();
+        }
+      });
+      document.getElementById('btn-new-room')?.addEventListener('click', () => {
+        state.roomCode = generateRoomCode();
+        initHostPeer();
+        render();
+      });
+      document.getElementById('btn-add-bot')?.addEventListener('click', () => {
+        const botNum = state.players.length + 1;
+        state.players.push({
+          id: 'bot_' + Date.now() + '_' + botNum,
+          name: `BOT ${botNum}`,
+          score: 0,
+          isVIP: state.players.length === 0,
+          isBot: true
+        });
+        showToast(`Added BOT ${botNum}!`);
+        render();
+      });
+      document.getElementById('btn-start-game')?.addEventListener('click', () => {
+        if (state.players.length === 0) {
+          showToast('Wait for a player to join or tap + BOT to test!');
+          return;
+        }
+        state.round = 1;
+        startRound();
+      });
+      document.getElementById('btn-force-vote')?.addEventListener('click', goToVoting);
+      document.getElementById('btn-force-reveal')?.addEventListener('click', goToReveal);
+      document.getElementById('btn-next-round')?.addEventListener('click', advanceFromReveal);
+      document.getElementById('btn-play-again')?.addEventListener('click', () => {
+        state.players.forEach((p) => { p.score = 0; });
+        state.round = 1;
+        startRound();
+      });
+      document.querySelectorAll('.btn-play-combo').forEach((btn) => {
+        btn.addEventListener('click', () => playSoundCombo(btn.dataset.combo.split(',')));
+      });
+      document.getElementById('btn-join-now')?.addEventListener('click', () => {
+        const code = document.getElementById('join-code')?.value || '';
+        const name = document.getElementById('join-name')?.value || '';
+        if (code.length < 4 || !name.trim()) return showToast('Enter room code & name!');
+        connectPlayerToHost(code, name);
+      });
+      document.getElementById('btn-vip-start')?.addEventListener('click', () => {
+        playerConn?.send({ type: 'start_game' });
+      });
+      document.querySelectorAll('.btn-reaction').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playerConn?.send({ type: 'reaction', emoji: btn.dataset.emoji });
+          spawnReaction(btn.dataset.emoji);
+        });
+      });
+      document.querySelectorAll('.btn-trivia-choice').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playerConn?.send({ type: 'submit', playerId: state.playerId, text: btn.dataset.choice });
+          state.screen = 'player_wait';
+          render();
+        });
+      });
+      document.querySelectorAll('.btn-color').forEach((btn) => {
+        btn.addEventListener('click', () => { state.drawColor = btn.dataset.color; });
+      });
+      document.getElementById('btn-clear-canvas')?.addEventListener('click', initDrawingCanvas);
+      document.querySelectorAll('.btn-sound').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.sound;
+          playSynthSound(id);
+          if (state.selectedSounds.includes(id)) {
+            state.selectedSounds = state.selectedSounds.filter((s) => s !== id);
+          } else if (state.selectedSounds.length < 2) {
+            state.selectedSounds.push(id);
+          }
+          render();
+        });
+      });
+      document.getElementById('btn-submit-answer')?.addEventListener('click', () => {
+        if (!playerConn || !playerConn.open) {
+          showToast('Not connected to host TV! Please rejoin.');
+          return;
+        }
+        const text = document.getElementById('player-answer-text')?.value?.trim() || '';
+        const canvas = document.getElementById('draw-canvas');
+        const image = canvas ? canvas.toDataURL('image/png') : null;
+        playerConn.send({
+          type: 'submit',
+          playerId: state.playerId,
+          text,
+          image,
+          sounds: state.selectedSounds
+        });
+        state.screen = 'player_wait';
+        render();
+      });
+      document.querySelectorAll('.btn-cast-vote').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (!playerConn || !playerConn.open) {
+            showToast('Not connected to host TV! Please rejoin.');
+            return;
+          }
+          playerConn.send({ type: 'vote', playerId: state.playerId, targetId: btn.dataset.vote });
+          state.screen = 'player_wait';
+          render();
+        });
+      });
+    }
+
+    render();
+  </script>
+
+</body></html>
